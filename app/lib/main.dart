@@ -1,32 +1,67 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'core/config.dart';
 import 'core/theme.dart';
-import 'widgets/common.dart';
+import 'screens/auth_screen.dart';
+import 'screens/home_screen.dart';
+import 'screens/setup_screen.dart';
+import 'services/api_client.dart';
+import 'services/app_state.dart';
+import 'services/auth_service.dart';
 
-/// Starting point shared by the team. Each member's pull request replaces or adds screens;
-/// the accounts pull request (S1-1) replaces this file with the real app start-up.
-void main() => runApp(const LangusicApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  AuthService auth;
+  if (AppConfig.firebaseConfigured) {
+    await Firebase.initializeApp(
+      options: const FirebaseOptions(
+        apiKey: AppConfig.firebaseApiKey,
+        appId: AppConfig.firebaseAppId,
+        messagingSenderId: AppConfig.firebaseSenderId,
+        projectId: AppConfig.firebaseProjectId,
+        authDomain: AppConfig.firebaseAuthDomain,
+      ),
+    );
+    auth = FirebaseAuthService();
+  } else {
+    auth = LocalAuthService();
+  }
+  final state = AppState(auth: auth, api: ApiClient());
+  runApp(LangusicApp(state: state));
+  state.restore();
+}
 
 class LangusicApp extends StatelessWidget {
-  const LangusicApp({super.key});
+  const LangusicApp({super.key, required this.state, this.useGoogleFonts = true});
+
+  final AppState state;
+  final bool useGoogleFonts;
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Langusic',
-      debugShowCheckedModeBanner: false,
-      theme: buildTheme(),
-      home: const Scaffold(
-        body: Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [LogoMark(), SizedBox(height: 16), Text('Learn a language from the songs you love.')],
-            ),
-          ),
-        ),
+    return AppScope(
+      state: state,
+      child: MaterialApp(
+        title: 'Langusic',
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(useGoogleFonts: useGoogleFonts),
+        home: const _Root(),
       ),
     );
+  }
+}
+
+/// Sends the learner to log in, to language setup, or home, depending on their state.
+class _Root extends StatelessWidget {
+  const _Root();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    if (state.loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (state.user == null) return const AuthScreen();
+    if (state.profile == null) return const SetupScreen();
+    return const HomeScreen();
   }
 }

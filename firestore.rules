@@ -1,0 +1,14 @@
+rules_version = '2';
+
+// Each learner can read and write only their own profile document, users/{their uid}.
+// Everything else is closed until a later sprint opens it on purpose.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
