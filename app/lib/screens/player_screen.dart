@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_player/youtube_player.dart';
 
 import '../core/lyrics_sync.dart';
@@ -9,10 +10,13 @@ import '../models/models.dart';
 import '../services/api_client.dart';
 import '../services/app_state.dart';
 import '../widgets/common.dart';
+import '../widgets/lyrics_view.dart';
+import '../widgets/song_badges.dart';
+import 'lesson_screen.dart';
 import 'sing_screen.dart';
 
 /// PID4: the embedded YouTube player with synced, highlighted lyrics (SP-04, SP-05, SP-06, LY-01).
-/// "Sing along" opens [SingScreen], where recording happens.
+/// Words and lines can be tapped for translations; the bar opens the lesson, quiz and [SingScreen].
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({super.key, required this.song});
 
@@ -31,7 +35,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _loadingLyrics = true;
 
   int _active = -1;
-  final _lineKeys = <GlobalKey>[];
 
   @override
   void initState() {
@@ -54,11 +57,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _lyricsError = null;
     });
     try {
-      final lyrics = await AppScope.of(context).api.lyrics(widget.song);
+      final api = AppScope.of(context).api;
+      // A language the learner picked for this song before is used again.
+      final prefs = await SharedPreferences.getInstance();
+      final lyrics = await api.lyrics(widget.song, language: prefs.getString(_languageKey));
       if (!mounted) return;
-      _lineKeys
-        ..clear()
-        ..addAll(List.generate(lyrics.lines.length, (_) => GlobalKey()));
       setState(() => _lyrics = lyrics);
     } on ApiException catch (e) {
       if (mounted) setState(() => _lyricsError = e.message);
@@ -71,15 +74,30 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final lines = _lyrics?.lines;
     if (lines == null || lines.isEmpty || !mounted) return;
     final idx = activeLineIndex(lines, (_player.currentTime * 1000).round());
-    if (idx != _active) {
-      setState(() => _active = idx);
-      if (idx >= 0 && idx < _lineKeys.length) {
-        final ctx = _lineKeys[idx].currentContext;
-        if (ctx != null) {
-          Scrollable.ensureVisible(ctx, alignment: 0.3, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
-        }
-      }
+    if (idx != _active) setState(() => _active = idx);
+  }
+
+  String get _languageKey => 'songLanguage:${widget.song.videoId}';
+
+  Future<void> _pickLanguage() async {
+    final code = await pickSongLanguage(context);
+    if (code == null || !mounted) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_languageKey, code);
+    if (mounted) await _loadLyrics();
+  }
+
+  Future<void> _openLesson(LessonTab tab) async {
+    if (_lyrics!.languageCode == null) {
+      await _pickLanguage();
+      if (!mounted || _lyrics?.languageCode == null) return;
     }
+    _player.pauseVideo();
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LessonScreen(song: widget.song, lines: _lyrics!.lines, songLanguage: _lyrics!.languageCode!, initialTab: tab),
+      ),
+    );
   }
 
   void _seekTo(int index) {
@@ -100,7 +118,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
     final lines = _lyrics?.lines ?? const <LyricLine>[];
     final hasLines = _lyrics?.supported == true && lines.isNotEmpty;
     return Scaffold(
@@ -118,23 +135,21 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        widget.song.artist,
-                        style: t.bodyMedium?.copyWith(color: LColors.muted),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (hasLines) Text('${lines.length} lines', style: t.bodySmall?.copyWith(color: LColors.muted)),
-                  ],
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: hasLines
+                      ? SongBadges(lyrics: _lyrics!, profile: AppScope.of(context).profile, onPickLanguage: _pickLanguage)
+                      : Text(
+                          widget.song.artist,
+                          style: const TextStyle(color: LColors.muted),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                 ),
               ),
               Expanded(child: _body(lines, hasLines)),
-              if (hasLines) _singBar(),
+              if (hasLines) _actions(),
             ],
           ),
         ),
@@ -179,54 +194,58 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ],
       );
     }
-    return ListView.builder(
-      key: const Key('lyrics'),
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-      itemCount: lines.length,
-      itemBuilder: (_, i) {
-        final line = lines[i];
-        final isActive = i == _active;
-        final isPast = _active >= 0 && i < _active;
-        return InkWell(
-          key: _lineKeys.length > i ? _lineKeys[i] : null,
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => _seekTo(i),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            margin: const EdgeInsets.symmetric(vertical: 2),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(color: isActive ? LColors.violetTint : Colors.transparent, borderRadius: BorderRadius.circular(12)),
-            child: Text(
-              line.text.isEmpty ? '♪' : line.text,
-              style: TextStyle(
-                fontSize: isActive ? 20 : 17,
-                height: 1.35,
-                fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                color: isActive ? LColors.violetText : (isPast ? LColors.faded : LColors.ink),
-              ),
-            ),
-          ),
-        );
-      },
+    final state = AppScope.of(context);
+    return LyricsView(
+      lines: lines,
+      active: _active,
+      api: state.api,
+      songLanguage: _lyrics!.languageCode,
+      nativeLanguage: state.profile?.nativeLanguage ?? 'English',
+      onPlayFrom: _seekTo,
+      onNeedLanguage: _pickLanguage,
     );
   }
 
-  Widget _singBar() {
+  Widget _actions() {
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
       decoration: const BoxDecoration(
         color: LColors.surface,
         border: Border(top: BorderSide(color: Color(0xFFEEECF5))),
       ),
       child: SafeArea(
         top: false,
-        child: FilledButton.icon(
-          key: const Key('singAlongButton'),
-          onPressed: _singAlong,
-          icon: const Icon(Icons.mic_rounded),
-          label: const Text('Sing along'),
+        child: Row(
+          children: [
+            _action('Flashcards', Icons.style_outlined, () => _openLesson(LessonTab.flashcards), const Key('flashcardsButton')),
+            _action('Lesson', Icons.menu_book_outlined, () => _openLesson(LessonTab.lesson), const Key('lessonButton')),
+            _action('Quiz', Icons.quiz_outlined, () => _openLesson(LessonTab.quiz), const Key('quizButton')),
+            _action('Sing along', Icons.mic_rounded, _singAlong, const Key('singAlongButton')),
+          ],
         ),
       ),
     );
   }
+
+  Widget _action(String label, IconData icon, VoidCallback onTap, Key key) => Expanded(
+    child: InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: LColors.violet),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: const TextStyle(color: LColors.violetText, fontWeight: FontWeight.w600, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
